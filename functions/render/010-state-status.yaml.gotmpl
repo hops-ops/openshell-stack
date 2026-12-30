@@ -1,0 +1,65 @@
+# code: language=yaml
+#
+# Observe namespace and Helm release readiness.
+#
+
+{{- $observed := $.observed.resources | default dict }}
+
+{{- $nsEntry := get $observed "namespace" | default dict }}
+{{- $nsResource := $nsEntry.resource | default dict }}
+{{- $nsStatus := $nsResource.status | default dict }}
+{{- $nsReady := false }}
+{{- range ($nsStatus.conditions | default list) }}
+  {{- if and (eq .type "Ready") (eq .status "True") }}
+    {{- $nsReady = true }}
+  {{- end }}
+{{- end }}
+
+{{- $helmEntry := get $observed "openshell" | default dict }}
+{{- $helmResource := $helmEntry.resource | default dict }}
+{{- $helmStatus := $helmResource.status | default dict }}
+{{- $helmReady := false }}
+{{- range ($helmStatus.conditions | default list) }}
+  {{- if and (eq .type "Ready") (eq .status "True") }}
+    {{- $helmReady = true }}
+  {{- end }}
+{{- end }}
+{{- $helmAt := $helmStatus.atProvider | default dict }}
+{{- $helmRevision := $helmAt.revision | default 0 | int }}
+{{- $helmExists := gt $helmRevision 0 }}
+
+{{- $secretsReady := true }}
+{{- if $state.kubernetesSecrets }}
+  {{- $secretsReady = false }}
+  {{- $secretsEntry := get $observed "credential-namespace" | default dict }}
+  {{- $secretsResource := $secretsEntry.resource | default dict }}
+  {{- $secretsStatus := $secretsResource.status | default dict }}
+  {{- range ($secretsStatus.conditions | default list) }}
+    {{- if and (eq .type "Ready") (eq .status "True") }}
+      {{- $secretsReady = true }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- $ready := and $nsReady $helmReady $helmExists $secretsReady }}
+
+{{- $state = set $state "observed" (dict
+  "namespaceReady" $nsReady
+  "helmReady" $helmReady
+  "helmExists" $helmExists
+) }}
+
+{{- $state = set $state "status" (dict
+  "ready" $ready
+  "namespace" $state.namespace
+  "releaseName" $state.releaseName
+  "chartVersion" $state.chartVersion
+  "sandboxNamespace" $state.sandboxNamespace
+  "runtimeClassName" $state.runtimeClassName
+  "topology" $state.topology
+  "supervisorMode" $state.supervisorMode
+  "agentSandboxRequired" true
+  "credentialDriver" $state.credentialDriver
+  "ocsfLogEnabled" $state.ocsfLogEnabled
+  "requiredTolerations" $state.tolerations
+) }}

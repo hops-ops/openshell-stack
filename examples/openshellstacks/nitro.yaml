@@ -1,0 +1,9 @@
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: OpenShellStack
+metadata:
+  name: openshell
+  namespace: default
+spec:
+  clusterName: nitro-cluster
+  runtimeClassName: isolated-sandbox
+  topology: combined

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Delete leftover e2e-osh-<digits> clusters and their nodes.
+# Skip a cluster when its github-run-id tag belongs to another workflow run
+# that is still in progress. The current run is already finished, so its
+# cluster is deleted even though this workflow is still running.
+set -euo pipefail
+
+leftover_clusters() {
+  aws eks list-clusters --query 'clusters' --output text | tr '\t' '\n' | awk '/^e2e-osh-[0-9]+$/'
+}
+
+in_progress_runs() {
+  local page=1
+  local ids=""
+  while true; do
+    local body
+    body=$(curl -fsSL \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=100&page=${page}")
+    local page_ids
+    page_ids=$(printf '%s' "$body" | jq -r '.workflow_runs[].id')
+    if [ -z "$page_ids" ]; then
+      break
+    fi
+    ids="${ids}${ids:+$'\n'}${page_ids}"
+    local count
+    count=$(printf '%s\n' "$page_ids" | awk 'NF { n++ } END { print n + 0 }')
+    if [ "$count" -lt 100 ]; then
+      break
+    fi
+    page=$((page + 1))
+  done
+  printf '%s\n' "$ids"
+}
+
+run_is_active() {
+  local run_id="$1"
+  local active="$2"
+  printf '%s\n' "$active" | awk -v id="$run_id" '$0 == id { found = 1 } END { exit found ? 0 : 1 }'
+}
+
+active_runs=$(in_progress_runs)
+
+for cluster in $(leftover_clusters); do
+  run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text 2>/dev/null || echo "")
+  if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
+    if run_is_active "$run_id" "$active_runs"; then
+      echo "Skipping $cluster; workflow run $run_id is still in progress"
+      continue
+    fi
+  fi
+
+  echo "Cleaning leftover cluster $cluster"
+  instance_ids=$(aws ec2 describe-instances \
+    --filters "Name=tag:kubernetes.io/cluster/${cluster},Values=owned" \
+              "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+    --query 'Reservations[].Instances[].InstanceId' --output text)
+  if [ -n "$instance_ids" ] && [ "$instance_ids" != "None" ]; then
+    echo "Terminating instances: $instance_ids"
+    aws ec2 terminate-instances --instance-ids $instance_ids >/dev/null
+  fi
+  profiles=$(aws eks list-fargate-profiles --cluster-name "$cluster" --query 'fargateProfileNames' --output text || true)
+  for profile in $profiles; do
+    if [ -n "$profile" ] && [ "$profile" != "None" ]; then
+      aws eks delete-fargate-profile --cluster-name "$cluster" --fargate-profile-name "$profile" || true
+    fi
+  done
+  aws eks wait fargate-profile-deleted --cluster-name "$cluster" --fargate-profile-name a-bootstrap 2>/dev/null || true
+  status=$(aws eks describe-cluster --name "$cluster" --query 'cluster.status' --output text 2>/dev/null || echo GONE)
+  if [ "$status" != "DELETING" ] && [ "$status" != "GONE" ]; then
+    aws eks delete-cluster --name "$cluster"
+  fi
+  aws eks wait cluster-deleted --name "$cluster"
+  echo "Cluster $cluster is gone"
+done
+
+remaining=""
+i=0
+while [ "$i" -lt 12 ]; do
+  remaining=""
+  for cluster in $(leftover_clusters); do
+    run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text 2>/dev/null || echo "")
+    if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
+      if run_is_active "$run_id" "$active_runs"; then
+        continue
+      fi
+    fi
+    remaining="${remaining}${remaining:+$'\n'}${cluster}"
+  done
+  if [ -z "$remaining" ]; then
+    break
+  fi
+  echo "Waiting for e2e-osh cluster list to clear:"
+  echo "$remaining"
+  i=$((i + 1))
+  sleep 10
+done
+if [ -n "$remaining" ]; then
+  echo "e2e-osh clusters still present:"
+  echo "$remaining"
+  exit 1
+fi
+echo "No leftover e2e-osh clusters remain"

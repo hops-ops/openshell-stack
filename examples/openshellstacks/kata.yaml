@@ -1,0 +1,19 @@
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: OpenShellStack
+metadata:
+  name: openshell
+  namespace: default
+spec:
+  clusterName: production-cluster
+  runtimeClassName: kata-clh
+  topology: combined
+  nodeSelector:
+    kata.hops.ops.com.ai/enabled: "true"
+  tolerations:
+  - key: kata.hops.ops.com.ai/enabled
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+  credentials:
+    driver: kubernetesSecrets
+    secretsNamespace: openshell-credentials

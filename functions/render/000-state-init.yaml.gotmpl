@@ -1,0 +1,178 @@
+# code: language=yaml
+#
+# Initialize $state with spec defaults for OpenShellStack.
+#
+# The stack installs the OpenShell 0.1.15 Helm chart. It does not install the
+# Agent Sandbox controller. hops-ops/agent-sandbox-stack owns that controller,
+# and the chart preflight fails when agents.x-k8s.io is missing.
+#
+# OpenShell 0.1 replaced the 0.0 combined and sidecar pod topologies with a
+# supervisor Pod per sandbox. topology=combined keeps that dedicated supervisor
+# and is the default when runtimeClassName is a VM runtime (kata-* or
+# isolated-sandbox). topology=sidecar selects the shared gateway supervisor
+# pool and is the default on a container runtime.
+#
+
+{{- $xr := getCompositeResource . }}
+{{- $spec := $xr.spec | default dict }}
+{{- $metadata := $xr.metadata | default dict }}
+
+{{- $name := $metadata.name | default "openshell" }}
+{{- $clusterName := $spec.clusterName | default $name }}
+{{- $namespace := $spec.namespace | default "openshell" }}
+{{- $releaseName := $spec.releaseName | default "openshell" }}
+{{- $managementPolicies := list "*" }}
+{{- if hasKey $spec "managementPolicies" }}{{- $managementPolicies = $spec.managementPolicies }}{{- end }}
+# renovate: datasource=docker depName=ai-openshell/charts/openshell registryUrl=quay.io
+{{- $chartVersion := $spec.chartVersion | default "0.1.15" }}
+{{- $sandboxNamespace := $spec.sandboxNamespace | default "" }}
+{{- $effectiveSandboxNamespace := $sandboxNamespace }}
+{{- if eq $effectiveSandboxNamespace "" }}{{- $effectiveSandboxNamespace = $namespace }}{{- end }}
+
+{{- $runtimeClassName := $spec.runtimeClassName | default "" }}
+{{- $supervisorRuntimeClassName := $spec.supervisorRuntimeClassName | default "" }}
+{{- $vmRuntime := false }}
+{{- if or (hasPrefix "kata" $runtimeClassName) (eq $runtimeClassName "isolated-sandbox") }}
+  {{- $vmRuntime = true }}
+{{- end }}
+
+{{- $topology := $spec.topology | default "" }}
+{{- if eq $topology "" }}
+  {{- if $vmRuntime }}
+    {{- $topology = "combined" }}
+  {{- else }}
+    {{- $topology = "sidecar" }}
+  {{- end }}
+{{- end }}
+
+{{- $supervisorTopology := $spec.supervisorTopology | default "" }}
+{{- $supervisorMode := "dedicated" }}
+{{- if ne $supervisorTopology "" }}
+  {{- $supervisorMode = $supervisorTopology }}
+{{- else if eq $topology "sidecar" }}
+  {{- $supervisorTopology = "gateway" }}
+  {{- $supervisorMode = "gateway" }}
+{{- end }}
+
+{{- $nodeSelector := $spec.nodeSelector | default dict }}
+{{- if and $vmRuntime (eq (len $nodeSelector) 0) (hasPrefix "kata" $runtimeClassName) }}
+  {{- $nodeSelector = dict "kata.hops.ops.com.ai/enabled" "true" }}
+{{- end }}
+
+{{- $tolerations := $spec.tolerations | default list }}
+{{- $allowDriverConfig := false }}
+{{- if hasKey $spec "allowDriverConfig" }}{{- $allowDriverConfig = $spec.allowDriverConfig }}{{- end }}
+{{- if gt (len $tolerations) 0 }}{{- $allowDriverConfig = true }}{{- end }}
+
+{{- $telemetryEnabled := false }}
+{{- if hasKey $spec "telemetryEnabled" }}{{- $telemetryEnabled = $spec.telemetryEnabled }}{{- end }}
+{{- $ocsfLogEnabled := true }}
+{{- if hasKey $spec "ocsfLogEnabled" }}{{- $ocsfLogEnabled = $spec.ocsfLogEnabled }}{{- end }}
+{{- $allowUnauthenticatedUsers := false }}
+{{- if hasKey $spec "allowUnauthenticatedUsers" }}{{- $allowUnauthenticatedUsers = $spec.allowUnauthenticatedUsers }}{{- end }}
+
+{{- $credentials := $spec.credentials | default dict }}
+{{- $credentialDriver := $credentials.driver | default "encryptedDatabase" }}
+{{- $secretsNamespace := $credentials.secretsNamespace | default "openshell-credentials" }}
+{{- $kubernetesSecrets := eq $credentialDriver "kubernetesSecrets" }}
+{{- if and $kubernetesSecrets (eq $secretsNamespace $namespace) }}
+  {{- fail "spec.credentials.secretsNamespace must differ from the gateway namespace" }}
+{{- end }}
+
+{{- $defaultLabels := dict
+  "hops.ops.com.ai/managed" "true"
+  (printf "hops.ops.com.ai/%s" (lower $xr.kind)) $name
+}}
+{{- $labels := merge $defaultLabels ($spec.labels | default dict) }}
+
+{{- $helmProviderConfigRef := $spec.helmProviderConfigRef | default dict }}
+{{- $helmProviderConfigRef = dict
+  "name" ($helmProviderConfigRef.name | default $clusterName)
+  "kind" ($helmProviderConfigRef.kind | default "ProviderConfig")
+}}
+{{- $k8sProviderConfigRef := $spec.kubernetesProviderConfigRef | default dict }}
+{{- $k8sProviderConfigRef = dict
+  "name" ($k8sProviderConfigRef.name | default $clusterName)
+  "kind" ($k8sProviderConfigRef.kind | default "ProviderConfig")
+}}
+
+{{- $kubernetesDriver := dict
+  "allow_driver_config" $allowDriverConfig
+  "workspace_mode" "shared"
+}}
+{{- if gt (len $nodeSelector) 0 }}
+  {{- $_ := set $kubernetesDriver "sandbox_node_selector" $nodeSelector }}
+{{- end }}
+{{- if ne $supervisorRuntimeClassName "" }}
+  {{- $_ := set $kubernetesDriver "supervisor_runtime_class_name" $supervisorRuntimeClassName }}
+{{- end }}
+{{- if ne $supervisorTopology "" }}
+  {{- $_ := set $kubernetesDriver "supervisor_topology" $supervisorTopology }}
+{{- end }}
+
+{{- $chartDefaults := dict
+  "server" (dict
+    "telemetryEnabled" $telemetryEnabled
+    "sandboxNamespace" $sandboxNamespace
+    "defaultRuntimeClassName" $runtimeClassName
+    "workspaceStorageClass" ($spec.workspaceStorageClass | default "")
+    "dataStorageClass" ($spec.dataStorageClass | default "")
+    "ocsfLog" (dict "enabled" $ocsfLogEnabled)
+    "auth" (dict "allowUnauthenticatedUsers" $allowUnauthenticatedUsers)
+    "drivers" (dict "kubernetes" (dict "allowDriverConfig" $allowDriverConfig))
+    "credentialDrivers" (dict
+      "kubernetesSecrets" (dict
+        "enabled" $kubernetesSecrets
+        "namespace" $secretsNamespace
+        "createNamespace" $kubernetesSecrets
+      )
+    )
+  )
+  "gatewayConfig" (dict
+    "openshell.drivers.kubernetes" $kubernetesDriver
+  )
+}}
+{{- if eq $runtimeClassName "" }}
+  {{- $_ := unset (index $chartDefaults "server") "defaultRuntimeClassName" }}
+{{- end }}
+{{- if eq ($spec.workspaceStorageClass | default "") "" }}
+  {{- $_ := unset (index $chartDefaults "server") "workspaceStorageClass" }}
+{{- end }}
+{{- if eq ($spec.dataStorageClass | default "") "" }}
+  {{- $_ := unset (index $chartDefaults "server") "dataStorageClass" }}
+{{- end }}
+{{- if eq $sandboxNamespace "" }}
+  {{- $_ := unset (index $chartDefaults "server") "sandboxNamespace" }}
+{{- end }}
+
+{{- $state := dict
+  "name" $name
+  "clusterName" $clusterName
+  "namespace" $namespace
+  "releaseName" $releaseName
+  "chartVersion" $chartVersion
+  "sandboxNamespace" $effectiveSandboxNamespace
+  "runtimeClassName" $runtimeClassName
+  "supervisorRuntimeClassName" $supervisorRuntimeClassName
+  "topology" $topology
+  "supervisorTopology" $supervisorTopology
+  "supervisorMode" $supervisorMode
+  "vmRuntime" $vmRuntime
+  "nodeSelector" $nodeSelector
+  "tolerations" $tolerations
+  "allowDriverConfig" $allowDriverConfig
+  "telemetryEnabled" $telemetryEnabled
+  "ocsfLogEnabled" $ocsfLogEnabled
+  "credentialDriver" $credentialDriver
+  "secretsNamespace" $secretsNamespace
+  "kubernetesSecrets" $kubernetesSecrets
+  "managementPolicies" $managementPolicies
+  "labels" $labels
+  "helmProviderConfigRef" $helmProviderConfigRef
+  "kubernetesProviderConfigRef" $k8sProviderConfigRef
+  "chartDefaults" $chartDefaults
+  "values" ($spec.values | default dict)
+  "overrideAllValues" ($spec.overrideAllValues | default dict)
+  "observed" (dict)
+  "status" (dict)
+}}
