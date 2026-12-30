@@ -204,7 +204,9 @@ EOF
 "$CLI" profile import -f /tmp/e2e-echo-profile.yaml --workspace "$WORKSPACE" || \
   "$CLI" provider profile import -f /tmp/e2e-echo-profile.yaml || \
   fail "profile import failed"
-"$CLI" provider create --name e2e-echo --type e2e-echo --credential "E2E_TOKEN=${SECRET_VALUE}" --workspace "$WORKSPACE" || \
+# OpenShell 0.1.15 reads --credential KEY from the environment. KEY=VALUE is rejected.
+export E2E_TOKEN="$SECRET_VALUE"
+"$CLI" provider create --name e2e-echo --type e2e-echo --credential E2E_TOKEN --workspace "$WORKSPACE" || \
   fail "provider create failed"
 
 log "=== create sandbox with default-deny policy on Kata ==="
