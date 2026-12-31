@@ -59,12 +59,17 @@ fi
 
 cluster_run_id() {
   local cluster="$1"
-  local run_id
-  if ! run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text); then
+  local output
+  if ! output=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text 2>&1); then
+    # A cluster can disappear between list-clusters and describe-cluster.
+    if printf '%s' "$output" | grep -q 'ResourceNotFoundException'; then
+      printf '%s\n' "GONE"
+      return 0
+    fi
     echo "Could not read ownership for $cluster; refusing to delete it" >&2
     return 1
   fi
-  printf '%s\n' "$run_id"
+  printf '%s\n' "$output"
 }
 
 if ! clusters=$(leftover_clusters); then
@@ -75,6 +80,10 @@ fi
 for cluster in $clusters; do
   if ! run_id=$(cluster_run_id "$cluster"); then
     exit 1
+  fi
+  if [ "$run_id" = "GONE" ]; then
+    echo "Cluster $cluster disappeared before ownership could be read"
+    continue
   fi
   if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
     if run_is_active "$run_id" "$active_runs"; then
@@ -137,6 +146,9 @@ while [ "$i" -lt 12 ]; do
   for cluster in $clusters; do
     if ! run_id=$(cluster_run_id "$cluster"); then
       exit 1
+    fi
+    if [ "$run_id" = "GONE" ]; then
+      continue
     fi
     if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
       if run_is_active "$run_id" "$active_runs"; then

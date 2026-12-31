@@ -14,6 +14,7 @@ egress policy, credential brokering, Cedar policies, and OCSF audit events.
 | Namespace `openshell` | Always | Helm release namespace |
 | Helm Release `openshell` | Always | Chart `0.1.15` from `oci://quay.io/ai-openshell/charts` |
 | Namespace `openshell-credentials` | `credentials.driver: kubernetesSecrets` | Provider credential Secrets |
+| Job `openshell-client-ca-sync` | `sandboxNamespace` differs from the release namespace | Copies only `ca.crt` from `openshell-client-tls` into the sandbox namespace |
 
 The chart preflight requires the Agent Sandbox API (`agents.x-k8s.io`). This
 stack does not install that controller.
@@ -33,6 +34,12 @@ Apply AgentSandboxStack first. The live e2e installs the package from
 with `spec.openshell.enabled` so the sandbox template and warm pool land in
 the OpenShell sandbox namespace. That switch stays default-off for other
 installs.
+
+Shared-mode supervisors mount `openshell-client-tls` from the sandbox
+namespace and read `ca.crt`. The chart creates that Secret in the gateway
+namespace. When `sandboxNamespace` is a different namespace, that namespace
+must already exist, and this stack copies only the CA into it. The client
+private key stays in the gateway namespace.
 
 ## Prerequisites
 

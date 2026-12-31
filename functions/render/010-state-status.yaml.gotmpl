@@ -41,7 +41,20 @@
   {{- end }}
 {{- end }}
 
-{{- $ready := and $nsReady $helmReady $helmExists $secretsReady }}
+{{- $clientCaReady := true }}
+{{- if ne $state.sandboxNamespace $state.namespace }}
+  {{- $clientCaReady = false }}
+  {{- $caEntry := get $observed "client-ca-sync" | default dict }}
+  {{- $caResource := $caEntry.resource | default dict }}
+  {{- $caStatus := $caResource.status | default dict }}
+  {{- range ($caStatus.conditions | default list) }}
+    {{- if and (eq .type "Ready") (eq .status "True") }}
+      {{- $clientCaReady = true }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- $ready := and $nsReady $helmReady $helmExists $secretsReady $clientCaReady }}
 
 {{- $state = set $state "observed" (dict
   "namespaceReady" $nsReady

@@ -155,6 +155,42 @@ _items = [
         }
     }
 
+    # A sandbox namespace separate from the gateway copies only the CA.
+    metav1alpha1.CompositionTest {
+        metadata.name = "separate-sandbox-namespace-copies-gateway-ca"
+        spec = {
+            compositionPath = "apis/openshellstacks/composition.yaml"
+            xrdPath = "apis/openshellstacks/definition.yaml"
+            timeoutSeconds = 60
+            validate = False
+            xr = stacksv1alpha1.OpenShellStack {
+                metadata.name = "openshell"
+                spec = {
+                    clusterName = "my-cluster"
+                    namespace = "openshell-gateway"
+                    sandboxNamespace = "openshell"
+                }
+            }
+            assertResources = [
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata.name = "openshell-client-ca-sync"
+                    spec.forProvider.manifest.metadata = {
+                        name = "openshell-client-ca-sync"
+                        namespace = "openshell-gateway"
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata.name = "openshell-client-ca-sync-target-role"
+                    spec.forProvider.manifest.metadata.namespace = "openshell"
+                }
+            ]
+        }
+    }
+
     # Explicit sidecar topology on Kata still selects the shared pool, and
     # the workload RuntimeClass stays kata-clh.
     metav1alpha1.CompositionTest {

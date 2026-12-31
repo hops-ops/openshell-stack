@@ -270,6 +270,9 @@ export E2E_TOKEN="$SECRET_VALUE"
 "$CLI" provider create --name e2e-echo --type e2e-echo --credential E2E_TOKEN --workspace "$WORKSPACE" || \
   fail "provider create failed"
 
+log "=== wait for the gateway CA in the sandbox namespace ==="
+wait_until "sandbox client CA secret" kubectl -n "$NS" get secret openshell-client-tls
+
 log "=== create sandbox with default-deny policy on Kata ==="
 cat > /tmp/deny-policy.yaml <<'EOF'
 version: 1

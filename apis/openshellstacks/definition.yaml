@@ -72,7 +72,7 @@ spec:
                 type: string
                 minLength: 1
               sandboxNamespace:
-                description: Namespace where sandbox pods are created. Empty uses the release namespace.
+                description: Namespace where sandbox pods are created. Empty uses the release namespace. A different namespace must already exist. The stack copies only the gateway CA into that namespace so shared-mode supervisors can authenticate the gateway.
                 type: string
               runtimeClassName:
                 description: Default Kubernetes runtimeClassName for sandbox workload pods. Use kata-clh or isolated-sandbox for VM isolation. Empty leaves the cluster default runtime.
