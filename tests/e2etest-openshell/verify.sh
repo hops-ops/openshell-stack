@@ -199,6 +199,9 @@ endpoints:
     protocol: rest
     access: full
     enforcement: enforce
+    # The echo service is plain HTTP on the cluster network. OpenShell 0.1.15
+    # delivers a provider credential over plaintext only with this opt-in.
+    allow_plaintext_credentials: true
 binaries: [/usr/bin/curl]
 EOF
 "$CLI" profile import -f /tmp/e2e-echo-profile.yaml --workspace "$WORKSPACE" || \
@@ -299,8 +302,10 @@ log "sandbox credential placeholder=${VISIBLE}"
 case "$VISIBLE" in
   *"$SECRET_VALUE"*) fail "raw credential value is visible inside the sandbox" ;;
 esac
+# Expand the placeholder inside the sandbox. The supervisor replaces it with
+# the brokered secret only on the profile endpoint.
 BROKERED=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- \
-  curl -fsS --max-time 10 "http://${ECHO_IP}:8080/")
+  sh -c 'curl -fsS --max-time 10 -H "Authorization: Bearer $E2E_TOKEN" "$1"' sh "http://${ECHO_IP}:8080/")
 log "brokered response=${BROKERED}"
 echo "$BROKERED" | grep -q '"ok":true' || fail "brokered credential was not accepted by the allowed endpoint"
 case "$BROKERED" in

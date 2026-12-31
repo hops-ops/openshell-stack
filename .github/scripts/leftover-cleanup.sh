@@ -14,13 +14,19 @@ in_progress_runs() {
   local ids=""
   while true; do
     local body
-    body=$(curl -fsSL \
+    if ! body=$(curl -fsSL \
       -H "Authorization: Bearer ${GITHUB_TOKEN}" \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
-      "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=100&page=${page}")
+      "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?status=in_progress&per_page=100&page=${page}"); then
+      echo "Failed to list in-progress workflow runs" >&2
+      return 1
+    fi
     local page_ids
-    page_ids=$(printf '%s' "$body" | jq -r '.workflow_runs[].id')
+    if ! page_ids=$(printf '%s' "$body" | jq -r '.workflow_runs[].id'); then
+      echo "Failed to parse in-progress workflow runs" >&2
+      return 1
+    fi
     if [ -z "$page_ids" ]; then
       break
     fi
@@ -41,10 +47,25 @@ run_is_active() {
   printf '%s\n' "$active" | awk -v id="$run_id" '$0 == id { found = 1 } END { exit found ? 0 : 1 }'
 }
 
-active_runs=$(in_progress_runs)
+if ! active_runs=$(in_progress_runs); then
+  echo "Refusing leftover cleanup because the active-run lookup failed" >&2
+  exit 1
+fi
+
+cluster_run_id() {
+  local cluster="$1"
+  local run_id
+  if ! run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text); then
+    echo "Could not read ownership for $cluster; refusing to delete it" >&2
+    return 1
+  fi
+  printf '%s\n' "$run_id"
+}
 
 for cluster in $(leftover_clusters); do
-  run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text 2>/dev/null || echo "")
+  if ! run_id=$(cluster_run_id "$cluster"); then
+    exit 1
+  fi
   if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
     if run_is_active "$run_id" "$active_runs"; then
       echo "Skipping $cluster; workflow run $run_id is still in progress"
@@ -100,7 +121,9 @@ i=0
 while [ "$i" -lt 12 ]; do
   remaining=""
   for cluster in $(leftover_clusters); do
-    run_id=$(aws eks describe-cluster --name "$cluster" --query 'cluster.tags."github-run-id"' --output text 2>/dev/null || echo "")
+    if ! run_id=$(cluster_run_id "$cluster"); then
+      exit 1
+    fi
     if [ -n "$run_id" ] && [ "$run_id" != "None" ] && [ "$run_id" != "${GITHUB_RUN_ID}" ]; then
       if run_is_active "$run_id" "$active_runs"; then
         continue
