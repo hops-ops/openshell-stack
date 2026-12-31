@@ -28,19 +28,6 @@
 {{- $helmRevision := $helmAt.revision | default 0 | int }}
 {{- $helmExists := gt $helmRevision 0 }}
 
-{{- $runtimeClassReady := true }}
-{{- if hasPrefix "kata" $state.runtimeClassName }}
-  {{- $runtimeClassReady = false }}
-  {{- $rcEntry := get $observed "runtimeclass-admission" | default dict }}
-  {{- $rcResource := $rcEntry.resource | default dict }}
-  {{- $rcStatus := $rcResource.status | default dict }}
-  {{- range ($rcStatus.conditions | default list) }}
-    {{- if and (eq .type "Ready") (eq .status "True") }}
-      {{- $runtimeClassReady = true }}
-    {{- end }}
-  {{- end }}
-{{- end }}
-
 {{- $secretsReady := true }}
 {{- if $state.kubernetesSecrets }}
   {{- $secretsReady = false }}
@@ -54,7 +41,7 @@
   {{- end }}
 {{- end }}
 
-{{- $ready := and $nsReady $helmReady $helmExists $secretsReady $runtimeClassReady }}
+{{- $ready := and $nsReady $helmReady $helmExists $secretsReady }}
 
 {{- $state = set $state "observed" (dict
   "namespaceReady" $nsReady

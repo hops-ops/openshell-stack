@@ -96,7 +96,9 @@ spec:
 ```
 
 `runtimeClassName: kata-clh` is passed to the chart as
-`server.defaultRuntimeClassName`. `isolated-sandbox` selects the Nitro guest
+`server.defaultRuntimeClassName`. Resource admission stays disabled so
+kata-deploy can own that RuntimeClass. Callers still cannot change the
+runtime class unless `allowDriverConfig` is true. `isolated-sandbox` selects the Nitro guest
 runtime the same way. KataStack labels nested-virt nodes
 `kata.hops.ops.com.ai/enabled=true` and taints them
 `kata.hops.ops.com.ai/enabled=true:NoSchedule`. OpenShell 0.1.15 can set a

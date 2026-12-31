@@ -100,17 +100,6 @@ _items = [
                     spec.forProvider.manifest.metadata.name = "openshell-credentials"
                 }
                 {
-                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
-                    kind = "Object"
-                    metadata.name = "openshell-runtimeclass-admission"
-                    spec.forProvider.manifest.metadata.name = "kata-clh"
-                    spec.forProvider.manifest.metadata.labels = {
-                        "openshell.ai/sandbox-attachable" = "true"
-                        "openshell.ai/sandbox-attachable-workspace" = "default"
-                    }
-                    spec.forProvider.manifest.handler = "kata-clh"
-                }
-                {
                     apiVersion = "helm.m.crossplane.io/v1beta1"
                     kind = "Release"
                     metadata.name = "openshell"

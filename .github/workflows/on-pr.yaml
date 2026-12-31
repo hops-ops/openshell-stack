@@ -154,9 +154,8 @@ jobs:
                 seen="$cluster"
               fi
             done
-            if [ -n "$seen" ] && [ -z "$clusters" ]; then
-              break
-            fi
+            # Keep polling. A leftover cluster can disappear during pre-e2e
+            # cleanup before the new e2e cluster exists.
             i=$((i + 1))
             sleep 60
           done

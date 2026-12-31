@@ -100,11 +100,7 @@
   "allow_driver_config" $allowDriverConfig
   "workspace_mode" "shared"
   "resource_admission" (dict
-    "enabled" true
-    "required_labels" (dict
-      "openshell.ai/sandbox-attachable" "true"
-      "openshell.ai/sandbox-attachable-workspace" "default"
-    )
+    "enabled" false
   )
 }}
 {{- if gt (len $nodeSelector) 0 }}
@@ -126,7 +122,10 @@
     "dataStorageClass" ($spec.dataStorageClass | default "")
     "ocsfLog" (dict "enabled" $ocsfLogEnabled)
     "auth" (dict "allowUnauthenticatedUsers" $allowUnauthenticatedUsers)
-    "drivers" (dict "kubernetes" (dict "allowDriverConfig" $allowDriverConfig))
+    "drivers" (dict "kubernetes" (dict
+      "allowDriverConfig" $allowDriverConfig
+      "resourceAdmission" (dict "enabled" false)
+    ))
     "credentialDrivers" (dict
       "kubernetesSecrets" (dict
         "enabled" $kubernetesSecrets
