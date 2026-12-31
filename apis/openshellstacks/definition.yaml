@@ -1,0 +1,180 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: openshellstacks.hops.ops.com.ai
+spec:
+  group: hops.ops.com.ai
+  names:
+    kind: OpenShellStack
+    plural: openshellstacks
+  scope: Namespaced
+  defaultCompositeDeletePolicy: Foreground
+  versions:
+  - name: v1alpha1
+    referenceable: true
+    served: true
+    schema:
+      openAPIV3Schema:
+        description: OpenShellStack installs the NVIDIA OpenShell gateway and configures sandbox isolation, runtime class, and credential storage.
+        type: object
+        properties:
+          spec:
+            description: OpenShellStackSpec defines the desired state.
+            type: object
+            properties:
+              clusterName:
+                description: Name of the target cluster. Used as the default ProviderConfig name.
+                type: string
+              managementPolicies:
+                description: Management policies for all composed resources. Defaults to ["*"].
+                type: array
+                items:
+                  type: string
+                default:
+                - "*"
+              labels:
+                description: Custom labels applied to all managed resources.
+                type: object
+                additionalProperties:
+                  type: string
+                x-kubernetes-preserve-unknown-fields: true
+              helmProviderConfigRef:
+                description: Reference to the Helm ProviderConfig. Defaults to clusterName.
+                type: object
+                properties:
+                  name:
+                    type: string
+                  kind:
+                    type: string
+                    enum:
+                    - ProviderConfig
+                    - ClusterProviderConfig
+              kubernetesProviderConfigRef:
+                description: Reference to the Kubernetes ProviderConfig. Defaults to clusterName.
+                type: object
+                properties:
+                  name:
+                    type: string
+                  kind:
+                    type: string
+                    enum:
+                    - ProviderConfig
+                    - ClusterProviderConfig
+              namespace:
+                description: Helm release namespace. Defaults to openshell.
+                type: string
+              releaseName:
+                description: Helm release name. Defaults to openshell.
+                type: string
+              # renovate: datasource=docker depName=ai-openshell/charts/openshell registryUrl=quay.io
+              chartVersion:
+                description: OpenShell Helm chart version. Defaults to 0.1.15.
+                type: string
+                minLength: 1
+              sandboxNamespace:
+                description: Namespace where sandbox pods are created. Empty uses the release namespace. A different namespace must already exist. The stack copies only the gateway CA into that namespace so shared-mode supervisors can authenticate the gateway.
+                type: string
+              runtimeClassName:
+                description: Default Kubernetes runtimeClassName for sandbox workload pods. Use kata-clh or isolated-sandbox for VM isolation. Empty leaves the cluster default runtime.
+                type: string
+              supervisorRuntimeClassName:
+                description: RuntimeClass for dedicated supervisor pods. Empty keeps the supervisor on the node runtime, outside a Kata or Nitro guest.
+                type: string
+              topology:
+                description: Sandbox supervisor placement. combined keeps a dedicated supervisor beside each sandbox and is the default on a VM runtime. sidecar selects the shared gateway supervisor pool and is the default on a container runtime. OpenShell 0.1 removed the 0.0 in-pod combined and sidecar modes.
+                type: string
+                enum:
+                - combined
+                - sidecar
+              supervisorTopology:
+                description: OpenShell 0.1 shared supervisor topology. Empty uses a supervisor Pod per sandbox. gateway runs a shared pool. node runs one supervisor per node.
+                type: string
+                enum:
+                - gateway
+                - node
+              nodeSelector:
+                description: Required node labels for sandbox workload pods. When runtimeClassName is a Kata class and this map is empty, defaults to kata.hops.ops.com.ai/enabled=true.
+                type: object
+                additionalProperties:
+                  type: string
+              tolerations:
+                description: Tolerations sandbox creators must pass in Kubernetes driver config. OpenShell 0.1.15 has no gateway-wide sandbox toleration field. The stack records them in status and enables driver config when this list is non-empty.
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+              allowDriverConfig:
+                description: Allow callers to pass Kubernetes driver config, including runtime class and tolerations. Enabled automatically when tolerations are set.
+                type: boolean
+              telemetryEnabled:
+                description: Anonymous OpenShell telemetry. Defaults to false.
+                type: boolean
+              ocsfLogEnabled:
+                description: Write gateway OCSF audit events as JSONL. Defaults to true.
+                type: boolean
+              allowUnauthenticatedUsers:
+                description: Accept gateway calls without OIDC or client credentials. Defaults to false. Use only for a trusted e2e or a fronting proxy.
+                type: boolean
+              workspaceStorageClass:
+                description: StorageClass for sandbox /sandbox PVCs. Empty uses the cluster default.
+                type: string
+              dataStorageClass:
+                description: StorageClass for the gateway data PVC. Empty uses the cluster default.
+                type: string
+              credentials:
+                description: Provider credential storage.
+                type: object
+                properties:
+                  driver:
+                    description: encryptedDatabase keeps credentials in the gateway database. kubernetesSecrets stores them in a dedicated Secret namespace.
+                    type: string
+                    enum:
+                    - encryptedDatabase
+                    - kubernetesSecrets
+                  secretsNamespace:
+                    description: Namespace for the Kubernetes Secrets credential driver. Defaults to openshell-credentials.
+                    type: string
+              values:
+                description: Helm values merged on top of stack defaults.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              overrideAllValues:
+                description: Helm values that replace stack defaults entirely.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+            required:
+            - clusterName
+          status:
+            description: OpenShellStackStatus defines the observed state.
+            type: object
+            properties:
+              ready:
+                type: boolean
+              namespace:
+                type: string
+              releaseName:
+                type: string
+              chartVersion:
+                type: string
+              sandboxNamespace:
+                type: string
+              runtimeClassName:
+                type: string
+              topology:
+                type: string
+              supervisorMode:
+                description: Effective OpenShell 0.1 supervisor placement. dedicated means one supervisor Pod per sandbox.
+                type: string
+              agentSandboxRequired:
+                type: boolean
+              credentialDriver:
+                type: string
+              ocsfLogEnabled:
+                type: boolean
+              requiredTolerations:
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+        required:
+        - spec

@@ -1,0 +1,203 @@
+name: on-pr
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - labeled
+      - opened
+      - reopened
+      - synchronize
+    paths:
+      - 'renovate.json'
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'apis/**'
+      - 'examples/**'
+      - 'tests/**'
+      - 'functions/**'
+      - 'upbound.yaml'
+      - 'README.md'
+      - 'Makefile'
+
+permissions:
+  packages: write
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  validate:
+    uses: hops-ops/workflows-crossplane/.github/workflows/validate.yaml@v3.2.0
+    with:
+      examples: |
+        [
+          { "example": "examples/openshellstacks/minimal.yaml" },
+          { "example": "examples/openshellstacks/kata.yaml" },
+          { "example": "examples/openshellstacks/nitro.yaml" }
+        ]
+      api_path: apis/openshellstacks
+      error_on_missing_schemas: true
+
+  test:
+    uses: hops-ops/workflows-crossplane/.github/workflows/test.yaml@v3.2.0
+
+  pre-e2e-cleanup:
+    name: pre-e2e-cleanup
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+      - name: Delete leftover e2e-osh clusters before the live run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/leftover-cleanup.sh
+
+  e2e:
+    needs:
+      - pre-e2e-cleanup
+    uses: hops-ops/workflows-crossplane/.github/workflows/e2e.yaml@v3.2.0
+    with:
+      aws: true
+      aws-use-oidc: true
+      aws-account-id: "034489662075"
+      aws-region: us-east-2
+      aws-role-duration-seconds: 7200
+      write-env-files: true
+      env-vars: |
+        {
+          "ADMIN_ROLE_ARN": "${{ vars.ADMIN_ROLE_ARN || 'arn:aws:iam::034489662075:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_AdminAccess_e8d960044a7864f6' }}",
+          "PRIVATE_SUBNET_ID_A": "${{ vars.PRIVATE_SUBNET_ID_A || 'subnet-0ba2f584c25e9435d' }}",
+          "PRIVATE_SUBNET_ID_B": "${{ vars.PRIVATE_SUBNET_ID_B || 'subnet-02e4d512f8859e684' }}",
+          "GITHUB_RUN_ID": "${{ github.run_id }}"
+        }
+      # Failure debug deletes OpenShellStack, then AgentSandboxStack, then
+      # KataStack. kata-deploy's uninstall hook needs a schedulable node, so
+      # the cluster stays up until KataStack is gone.
+      debug-resource-types: |
+        [
+          "openshellstacks.hops.ops.com.ai",
+          "agentsandboxstacks.hops.ops.com.ai",
+          "katastacks.hops.ops.com.ai"
+        ]
+      delete-extra-resources: |
+        [
+          "eksclusters.aws.hops.ops.com.ai"
+        ]
+      timeout-minutes: 90
+      cleanup-timeout-minutes: 25
+      delete-extra-resources-timeout-minutes: 25
+
+  e2e-live-diagnostics:
+    name: e2e-live-diagnostics
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
+          aws-region: us-east-2
+          role-duration-seconds: 7200
+      - name: Print live OpenShell diagnostics
+        run: |
+          set -eu
+          if ! command -v kubectl >/dev/null 2>&1; then
+            mkdir -p "$HOME/bin"
+            curl -fsSL -o "$HOME/bin/kubectl" "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+            chmod +x "$HOME/bin/kubectl"
+            export PATH="$HOME/bin:$PATH"
+          fi
+          dump_cluster() {
+            cluster="$1"
+            echo "=== live diagnostics for $cluster $(date -u +%H:%M:%S) ==="
+            aws eks update-kubeconfig --name "$cluster" --region "$AWS_REGION" >/dev/null
+            kubectl -n default get job,pod -l job-name=e2e-openshell-verify -o wide || true
+            kubectl -n default describe job e2e-openshell-verify || true
+            kubectl -n default logs job/e2e-openshell-verify --tail=300 --request-timeout=15s || true
+            echo "=== persisted verifier log ==="
+            kubectl -n default get configmap e2e-verify-result -o go-template='{{index .data "verify.log"}}{{"\n"}}' || true
+            kubectl get events -A --sort-by=.lastTimestamp || true
+            kubectl get nodes -o wide || true
+            kubectl get nodepool,ec2nodeclass,nodeclaim -o wide || true
+            kubectl describe nodepool hops-kata || true
+            kubectl get pods -n karpenter -l app.kubernetes.io/name=karpenter -o wide || true
+            kubectl logs -n karpenter -l app.kubernetes.io/name=karpenter --tail=200 || true
+            kubectl -n openshell-gateway get pods,networkpolicy,secret -o wide || true
+            kubectl -n openshell-gateway describe pod || true
+            kubectl -n openshell get pods,sandbox,sandboxclaim,sandboxtemplate,sandboxwarmpool,networkpolicy,secret -o wide || true
+            kubectl -n openshell describe pod || true
+            kubectl -n agent-sandbox-system get pods -o wide || true
+            kubectl get runtimeclass kata-clh -o yaml || true
+            kubectl -n kata-system get pods,jobs,daemonsets -o wide || true
+          }
+          seen=""
+          i=0
+          while [ "$i" -lt 100 ]; do
+            clusters=$(aws eks list-clusters --query 'clusters' --output text | tr '\t' '\n' | awk '/^e2e-osh-/' || true)
+            for cluster in $clusters; do
+              status=$(aws eks describe-cluster --name "$cluster" --query 'cluster.status' --output text 2>/dev/null || echo GONE)
+              if [ "$status" = "ACTIVE" ]; then
+                dump_cluster "$cluster" || true
+                seen="$cluster"
+              fi
+            done
+            # Keep polling. A leftover cluster can disappear during pre-e2e
+            # cleanup before the new e2e cluster exists.
+            i=$((i + 1))
+            sleep 60
+          done
+          if [ -z "$seen" ]; then
+            echo "No active e2e-osh cluster appeared for live diagnostics"
+          fi
+
+  leftover-cleanup:
+    name: leftover-cleanup
+    needs:
+      - e2e
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+      - name: Delete leftover e2e-osh clusters and nodes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/leftover-cleanup.sh
+
+  publish:
+    needs:
+      - validate
+      - test
+      - e2e
+    uses: hops-ops/workflows-crossplane/.github/workflows/publish.yaml@v3.2.0
+    secrets: inherit
+    with:
+      tag: pr-${{ github.event.pull_request.number }}-${{ github.sha }}

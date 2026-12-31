@@ -1,0 +1,224 @@
+# code: language=yaml
+#
+# Shared-mode supervisors mount openshell-client-tls from the sandbox
+# namespace and read only ca.crt. The chart creates that Secret in the
+# gateway namespace. When the sandbox namespace is different, copy the CA
+# and leave the client private key in the gateway namespace.
+#
+
+{{- if ne $state.sandboxNamespace $state.namespace }}
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync-sa
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync-sa" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.namespace | quote }}
+        labels: {{ $state.labels | toJson }}
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync-source-role
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync-source-role" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.namespace | quote }}
+        labels: {{ $state.labels | toJson }}
+      rules:
+        - apiGroups: [""]
+          resources: ["secrets"]
+          resourceNames: ["openshell-client-tls"]
+          verbs: ["get"]
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync-source-binding
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync-source-binding" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.namespace | quote }}
+        labels: {{ $state.labels | toJson }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: openshell-client-ca-sync
+      subjects:
+        - kind: ServiceAccount
+          name: openshell-client-ca-sync
+          namespace: {{ $state.namespace | quote }}
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync-target-role
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync-target-role" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.sandboxNamespace | quote }}
+        labels: {{ $state.labels | toJson }}
+      rules:
+        - apiGroups: [""]
+          resources: ["secrets"]
+          verbs: ["create"]
+        - apiGroups: [""]
+          resources: ["secrets"]
+          resourceNames: ["openshell-client-tls"]
+          verbs: ["get", "update", "patch"]
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync-target-binding
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync-target-binding" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.sandboxNamespace | quote }}
+        labels: {{ $state.labels | toJson }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: openshell-client-ca-sync
+      subjects:
+        - kind: ServiceAccount
+          name: openshell-client-ca-sync
+          namespace: {{ $state.namespace | quote }}
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-client-ca-sync
+  annotations:
+    {{ setResourceNameAnnotation "client-ca-sync" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: openshell-client-ca-sync
+        namespace: {{ $state.namespace | quote }}
+        labels: {{ $state.labels | toJson }}
+      spec:
+        backoffLimit: 12
+        activeDeadlineSeconds: 900
+        template:
+          spec:
+            restartPolicy: OnFailure
+            serviceAccountName: openshell-client-ca-sync
+            containers:
+              - name: sync
+                image: docker.io/alpine/k8s:1.33.4
+                command:
+                  - /bin/sh
+                  - -c
+                  - |
+                    set -eu
+                    src={{ $state.namespace | quote }}
+                    dst={{ $state.sandboxNamespace | quote }}
+                    i=0
+                    while [ "$i" -lt 120 ]; do
+                      if ca=$(kubectl -n "$src" get secret openshell-client-tls -o jsonpath='{.data.ca\.crt}' 2>/dev/null) && [ -n "$ca" ]; then
+                        printf '%s' "$ca" | base64 -d > /tmp/ca.crt
+                        if kubectl -n "$dst" create secret generic openshell-client-tls --from-file=ca.crt=/tmp/ca.crt --dry-run=client -o yaml | kubectl apply -f -; then
+                          exit 0
+                        fi
+                      fi
+                      i=$((i + 1))
+                      sleep 5
+                    done
+                    echo "timed out copying the gateway CA into ${dst}" >&2
+                    exit 1
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name | quote }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+  readiness:
+    policy: DeriveFromCelQuery
+    celQuery: has(object.status.succeeded) && object.status.succeeded > 0
+
+---
+apiVersion: protection.crossplane.io/v1beta1
+kind: Usage
+metadata:
+  name: {{ $state.name }}-delete-client-ca-sync-before-namespace
+  annotations:
+    {{ setResourceNameAnnotation "usage-client-ca-sync-namespace" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  replayDeletion: true
+  of:
+    apiVersion: kubernetes.m.crossplane.io/v1alpha1
+    kind: Object
+    resourceRef:
+      name: {{ $state.name }}-namespace
+  by:
+    apiVersion: kubernetes.m.crossplane.io/v1alpha1
+    kind: Object
+    resourceRef:
+      name: {{ $state.name }}-client-ca-sync
+{{- end }}

@@ -1,0 +1,66 @@
+# code: language=yaml
+#
+# Helm Release: NVIDIA OpenShell gateway
+#
+# Chart: oci://quay.io/ai-openshell/charts/openshell
+# The chart preflight requires the Agent Sandbox API. This stack does not
+# install that controller.
+#
+
+{{- $mergedValues := mergeOverwrite $state.chartDefaults ($state.values | default dict) }}
+
+---
+apiVersion: helm.m.crossplane.io/v1beta1
+kind: Release
+metadata:
+  name: {{ $state.releaseName }}
+  annotations:
+    {{ setResourceNameAnnotation "openshell" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    chart:
+      name: openshell
+      repository: oci://quay.io/ai-openshell/charts
+      {{- if $state.chartVersion }}
+      version: {{ $state.chartVersion | quote }}
+      {{- else }}
+      # renovate: datasource=docker depName=ai-openshell/charts/openshell registryUrl=quay.io
+      version: "0.1.15"
+      {{- end }}
+    namespace: {{ $state.namespace }}
+    wait: true
+    waitTimeout: 15m
+    {{- if gt (len $state.overrideAllValues) 0 }}
+    values:
+      {{- toYaml $state.overrideAllValues | nindent 6 }}
+    {{- else }}
+    values:
+      {{- toYaml $mergedValues | nindent 6 }}
+    {{- end }}
+  rollbackLimit: 3
+  providerConfigRef:
+    name: {{ $state.helmProviderConfigRef.name }}
+    kind: {{ $state.helmProviderConfigRef.kind }}
+
+---
+apiVersion: protection.crossplane.io/v1beta1
+kind: Usage
+metadata:
+  name: {{ $state.name }}-delete-openshell-before-namespace
+  annotations:
+    {{ setResourceNameAnnotation "usage-openshell-namespace" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  replayDeletion: true
+  of:
+    apiVersion: kubernetes.m.crossplane.io/v1alpha1
+    kind: Object
+    resourceRef:
+      name: {{ $state.name }}-namespace
+  by:
+    apiVersion: helm.m.crossplane.io/v1beta1
+    kind: Release
+    resourceRef:
+      name: {{ $state.releaseName }}
