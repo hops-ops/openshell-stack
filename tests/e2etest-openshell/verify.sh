@@ -199,6 +199,9 @@ endpoints:
     protocol: rest
     access: full
     enforcement: enforce
+    # ClusterIPs are private. An exact IP host still needs the address listed
+    # when the destination is not reached through public DNS.
+    allowed_ips: [${ECHO_IP}]
     # The echo service is plain HTTP on the cluster network. OpenShell 0.1.15
     # delivers a provider credential over plaintext only with this opt-in.
     allow_plaintext_credentials: true
@@ -224,9 +227,10 @@ landlock:
 EOF
 DRIVER_CONFIG='{"kubernetes":{"pod":{"tolerations":[{"key":"kata.hops.ops.com.ai/enabled","operator":"Equal","value":"true","effect":"NoSchedule"}]}}}'
 "$CLI" sandbox delete "$SANDBOX" --workspace "$WORKSPACE" >/dev/null 2>&1 || true
+# Kata node provisioning can exceed the CLI default of 300 seconds.
 "$CLI" sandbox create --name "$SANDBOX" --workspace "$WORKSPACE" --from "$IMAGE" \
   --policy /tmp/deny-policy.yaml --provider e2e-echo --no-auto-providers --detach \
-  --driver-config-json "$DRIVER_CONFIG" -- sleep 3600
+  --timeout 900 --driver-config-json "$DRIVER_CONFIG" -- sleep 3600
 
 log "=== wait for a hops-kata NodeClaim ==="
 i=0
@@ -255,7 +259,7 @@ NODE_LABEL=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.kata\.hops\
 
 log "=== prove Kata guest kernel differs from host ==="
 HOST_KERNEL=$(kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
-GUEST_KERNEL=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- uname -r)
+GUEST_KERNEL=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- uname -r)
 log "host kernel=${HOST_KERNEL}"
 log "guest kernel=${GUEST_KERNEL}"
 [ -n "$GUEST_KERNEL" ] || fail "could not read guest kernel"
@@ -266,19 +270,22 @@ esac
 log "EVIDENCE kata host=${HOST_KERNEL} guest=${GUEST_KERNEL} runtimeClass=${RUNTIME_GOT} node=${NODE}"
 
 log "=== filesystem policy ==="
-WRITE_OK=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- sh -c 'echo sandbox-ok > /sandbox/e2e && cat /sandbox/e2e')
+WRITE_OK=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- sh -c 'echo sandbox-ok > /sandbox/e2e && cat /sandbox/e2e')
 log "sandbox write=${WRITE_OK}"
 [ "$WRITE_OK" = "sandbox-ok" ] || fail "write to /sandbox failed"
-if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- sh -c 'echo denied > /etc/openshell-e2e'; then
+# /etc is root-owned, so a denial there can be Unix permissions rather than
+# Landlock. /var/tmp is mode 1777 and is outside this policy, so a denial
+# there is the filesystem policy.
+if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- sh -c 'echo denied > /var/tmp/openshell-e2e'; then
   fail "write outside allowed paths succeeded"
 fi
-log "EVIDENCE filesystem /sandbox write succeeded and /etc write failed"
+log "EVIDENCE filesystem /sandbox write succeeded and /var/tmp write failed"
 
 log "=== default deny blocks ${DENIED_HOST} and ${ALLOWED_HOST} ==="
-if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- curl -fsS --max-time 8 "https://${DENIED_HOST}"; then
+if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- curl -fsS --max-time 8 "https://${DENIED_HOST}"; then
   fail "egress to disallowed host ${DENIED_HOST} succeeded under default deny"
 fi
-if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- curl -fsS --max-time 8 "https://${ALLOWED_HOST}"; then
+if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- curl -fsS --max-time 8 "https://${ALLOWED_HOST}"; then
   fail "egress to ${ALLOWED_HOST} succeeded before it was allowed"
 fi
 log "default deny blocked ${DENIED_HOST} and ${ALLOWED_HOST}"
@@ -287,15 +294,15 @@ log "=== allow ${ALLOWED_HOST} and keep ${DENIED_HOST} denied ==="
 "$CLI" policy update "$SANDBOX" --workspace "$WORKSPACE" \
   --rule-name allowed_host --binary /usr/bin/curl \
   --add-endpoint "${ALLOWED_HOST}:443:read-only:rest:enforce" --wait
-ALLOWED_OUT=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- curl -fsS --max-time 15 "https://${ALLOWED_HOST}")
+ALLOWED_OUT=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- curl -fsS --max-time 15 "https://${ALLOWED_HOST}")
 [ -n "$ALLOWED_OUT" ] || fail "allowed host ${ALLOWED_HOST} returned an empty body"
-if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- curl -fsS --max-time 8 "https://${DENIED_HOST}"; then
+if "$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- curl -fsS --max-time 8 "https://${DENIED_HOST}"; then
   fail "egress to disallowed host ${DENIED_HOST} succeeded after allowing ${ALLOWED_HOST}"
 fi
 log "EVIDENCE egress allowed=${ALLOWED_HOST} denied=${DENIED_HOST}"
 
 log "=== credential brokering ==="
-VISIBLE=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- sh -c 'printf %s "$E2E_TOKEN"')
+VISIBLE=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- sh -c 'printf %s "$E2E_TOKEN"')
 log "sandbox credential placeholder=${VISIBLE}"
 [ -n "$VISIBLE" ] || fail "sandbox did not receive a credential placeholder"
 [ "$VISIBLE" != "$SECRET_VALUE" ] || fail "sandbox can read the raw brokered credential"
@@ -304,7 +311,7 @@ case "$VISIBLE" in
 esac
 # Expand the placeholder inside the sandbox. The supervisor replaces it with
 # the brokered secret only on the profile endpoint.
-BROKERED=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty -- \
+BROKERED=$("$CLI" sandbox exec "$SANDBOX" --workspace "$WORKSPACE" --no-tty --no-login-shell -- \
   sh -c 'curl -fsS --max-time 10 -H "Authorization: Bearer $E2E_TOKEN" "$1"' sh "http://${ECHO_IP}:8080/")
 log "brokered response=${BROKERED}"
 echo "$BROKERED" | grep -q '"ok":true' || fail "brokered credential was not accepted by the allowed endpoint"
@@ -314,14 +321,25 @@ esac
 log "EVIDENCE credential placeholder=${VISIBLE} brokered=${BROKERED}"
 
 log "=== audit events for denials ==="
-sleep 3
-LOGS=$("$CLI" logs "$SANDBOX" --workspace "$WORKSPACE" --since 15m --source sandbox -n 200 || true)
-GW_LOGS=$(kubectl -n "$NS" logs statefulset/openshell --tail=400 || true)
-OCSF=$(kubectl -n "$NS" exec statefulset/openshell -- cat /tmp/gateway-ocsf.jsonl 2>/dev/null || true)
+# Sandbox network denials are supervisor OCSF events. `openshell logs` prints
+# the shorthand line, for example:
+# NET:OPEN [MED] DENIED /usr/bin/curl(...) -> example.org:443
+i=0
+LOGS=""
+while [ "$i" -lt 12 ]; do
+  LOGS=$("$CLI" logs "$SANDBOX" --workspace "$WORKSPACE" --since 15m --source sandbox -n 200 || true)
+  if printf '%s\n' "$LOGS" | grep -q 'DENIED' && printf '%s\n' "$LOGS" | grep -q "$DENIED_HOST"; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 5
+done
 printf '%s\n' "$LOGS"
-printf '%s\n' "$GW_LOGS" | grep -E 'DENIED|deny|policy' || true
-echo "$LOGS$GW_LOGS$OCSF" | grep -Eiq 'DENIED|policy_denied|deny' || fail "no denial audit event was emitted"
-log "EVIDENCE audit denial event found"
+printf '%s\n' "$LOGS" | grep -q 'DENIED' || fail "no DENIED audit event was emitted"
+printf '%s\n' "$LOGS" | grep -q "$DENIED_HOST" || fail "denial audit event did not name ${DENIED_HOST}"
+OCSF=$(kubectl -n "$NS" exec statefulset/openshell -- cat /tmp/gateway-ocsf.jsonl 2>/dev/null || true)
+log "gateway ocsf bytes=$(printf '%s' "$OCSF" | wc -c)"
+log "EVIDENCE audit denial event found for ${DENIED_HOST}"
 
 "$CLI" sandbox delete "$SANDBOX" --workspace "$WORKSPACE" >/dev/null 2>&1 || true
 kill "$PF_PID" >/dev/null 2>&1 || true
