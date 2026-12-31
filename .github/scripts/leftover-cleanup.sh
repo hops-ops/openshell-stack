@@ -70,7 +70,26 @@ for cluster in $(leftover_clusters); do
   aws eks wait fargate-profile-deleted --cluster-name "$cluster" --fargate-profile-name a-bootstrap 2>/dev/null || true
   status=$(aws eks describe-cluster --name "$cluster" --query 'cluster.status' --output text 2>/dev/null || echo GONE)
   if [ "$status" != "DELETING" ] && [ "$status" != "GONE" ]; then
-    aws eks delete-cluster --name "$cluster"
+    deleted=0
+    attempt=0
+    while [ "$attempt" -lt 12 ]; do
+      if aws eks delete-cluster --name "$cluster"; then
+        deleted=1
+        break
+      fi
+      status=$(aws eks describe-cluster --name "$cluster" --query 'cluster.status' --output text 2>/dev/null || echo GONE)
+      if [ "$status" = "DELETING" ] || [ "$status" = "GONE" ]; then
+        deleted=1
+        break
+      fi
+      echo "Cluster $cluster is $status; retrying delete"
+      attempt=$((attempt + 1))
+      sleep 15
+    done
+    if [ "$deleted" -ne 1 ]; then
+      echo "Failed to delete cluster $cluster"
+      exit 1
+    fi
   fi
   aws eks wait cluster-deleted --name "$cluster"
   echo "Cluster $cluster is gone"

@@ -99,6 +99,13 @@
 {{- $kubernetesDriver := dict
   "allow_driver_config" $allowDriverConfig
   "workspace_mode" "shared"
+  "resource_admission" (dict
+    "enabled" true
+    "required_labels" (dict
+      "openshell.ai/sandbox-attachable" "true"
+      "openshell.ai/sandbox-attachable-workspace" "default"
+    )
+  )
 }}
 {{- if gt (len $nodeSelector) 0 }}
   {{- $_ := set $kubernetesDriver "sandbox_node_selector" $nodeSelector }}

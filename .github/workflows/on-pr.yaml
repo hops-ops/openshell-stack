@@ -44,7 +44,31 @@ jobs:
   test:
     uses: hops-ops/workflows-crossplane/.github/workflows/test.yaml@v3.2.0
 
+  pre-e2e-cleanup:
+    name: pre-e2e-cleanup
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+      - name: Delete leftover e2e-osh clusters before the live run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/leftover-cleanup.sh
+
   e2e:
+    needs:
+      - pre-e2e-cleanup
     uses: hops-ops/workflows-crossplane/.github/workflows/e2e.yaml@v3.2.0
     with:
       aws: true
