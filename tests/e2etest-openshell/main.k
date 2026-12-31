@@ -571,6 +571,12 @@ _items = [
                             spec = {
                                 backoffLimit = 0
                                 activeDeadlineSeconds = 3600
+                                template.metadata.annotations = {
+                                    # The verifier waits while the cluster is still scaling.
+                                    # Without this, Karpenter consolidates the underused node
+                                    # and the Job fails before any policy check runs.
+                                    "karpenter.sh/do-not-disrupt" = "true"
+                                }
                                 template.spec = {
                                     restartPolicy = "Never"
                                     serviceAccountName = "e2e-openshell-verify"
@@ -578,7 +584,9 @@ _items = [
                                         {
                                             name = "verify"
                                             image = "docker.io/alpine/k8s:1.33.4"
-                                            command = ["/bin/sh", "-c", "/bin/sh /scripts/verify.sh > /tmp/verify.log 2>&1; rc=$?; cat /tmp/verify.log; kubectl -n default create configmap e2e-verify-result --from-file=verify.log=/tmp/verify.log --dry-run=client -o yaml | kubectl apply -f - || true; exit $rc"]
+                                            # Stream the log so live diagnostics can read it
+                                            # while the Job is still running.
+                                            command = ["/bin/sh", "-c", "touch /tmp/verify.log; tail -n +1 -f /tmp/verify.log & tailpid=$!; /bin/sh /scripts/verify.sh >> /tmp/verify.log 2>&1; rc=$?; sleep 1; kill $tailpid 2>/dev/null || true; kubectl -n default create configmap e2e-verify-result --from-file=verify.log=/tmp/verify.log --dry-run=client -o yaml | kubectl apply -f - || true; exit $rc"]
                                             volumeMounts = [
                                                 {
                                                     name = "scripts"

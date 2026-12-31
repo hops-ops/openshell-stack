@@ -128,7 +128,9 @@ jobs:
             cluster="$1"
             echo "=== live diagnostics for $cluster $(date -u +%H:%M:%S) ==="
             aws eks update-kubeconfig --name "$cluster" --region "$AWS_REGION" >/dev/null
-            kubectl -n default logs job/e2e-openshell-verify || true
+            kubectl -n default get job,pod -l job-name=e2e-openshell-verify -o wide || true
+            kubectl -n default describe job e2e-openshell-verify || true
+            kubectl -n default logs job/e2e-openshell-verify --tail=300 --request-timeout=15s || true
             echo "=== persisted verifier log ==="
             kubectl -n default get configmap e2e-verify-result -o go-template='{{index .data "verify.log"}}{{"\n"}}' || true
             kubectl get events -A --sort-by=.lastTimestamp || true

@@ -6,7 +6,12 @@
 set -euo pipefail
 
 leftover_clusters() {
-  aws eks list-clusters --query 'clusters' --output text | tr '\t' '\n' | awk '/^e2e-osh-[0-9]+$/'
+  local listed
+  if ! listed=$(aws eks list-clusters --query 'clusters' --output text); then
+    echo "Failed to list EKS clusters" >&2
+    return 1
+  fi
+  printf '%s\n' "$listed" | tr '\t' '\n' | awk '/^e2e-osh-[0-9]+$/'
 }
 
 in_progress_runs() {
@@ -62,7 +67,12 @@ cluster_run_id() {
   printf '%s\n' "$run_id"
 }
 
-for cluster in $(leftover_clusters); do
+if ! clusters=$(leftover_clusters); then
+  echo "Refusing leftover cleanup because the cluster list could not be read" >&2
+  exit 1
+fi
+
+for cluster in $clusters; do
   if ! run_id=$(cluster_run_id "$cluster"); then
     exit 1
   fi
@@ -120,7 +130,11 @@ remaining=""
 i=0
 while [ "$i" -lt 12 ]; do
   remaining=""
-  for cluster in $(leftover_clusters); do
+  if ! clusters=$(leftover_clusters); then
+    echo "Refusing to report cleanup success because the cluster list could not be read" >&2
+    exit 1
+  fi
+  for cluster in $clusters; do
     if ! run_id=$(cluster_run_id "$cluster"); then
       exit 1
     fi
