@@ -28,10 +28,11 @@ Installing it here would race AgentSandboxStack for the same cluster-scoped
 CRDs and controller Deployment. The Helm chart also refuses to install Agent
 Sandbox; its preflight only checks that the API exists.
 
-Apply AgentSandboxStack first. Warm pools and sandbox templates on that stack
-stay independent. An opt-in `openshell` section on AgentSandboxStack can later
-place those templates in the OpenShell sandbox namespace. That change is
-default-off and is not part of this package.
+Apply AgentSandboxStack first. The live e2e installs the package from
+[`hops-ops/agent-sandbox-stack#5`](https://github.com/hops-ops/agent-sandbox-stack/pull/5)
+with `spec.openshell.enabled` so the sandbox template and warm pool land in
+the OpenShell sandbox namespace. That switch stays default-off for other
+installs.
 
 ## Prerequisites
 
@@ -161,11 +162,14 @@ make test
 
 CI creates a real EKS cluster with [`aws-eks-cluster`](https://github.com/hops-ops/aws-eks-cluster)
 `v0.10.1` and self-managed OSS Karpenter, installs KataStack `v0.0.2` and
-AgentSandboxStack `v0.0.2`, then applies OpenShellStack with
-`runtimeClassName: kata-clh`. A verification Job creates an OpenShell sandbox
-and proves:
+the agent-sandbox-stack pull request package with `spec.openshell` enabled,
+then applies OpenShellStack with `runtimeClassName: kata-clh`. A verification
+Job claims a sandbox from that switch, then creates an OpenShell sandbox in
+the same namespace and proves:
 
-1. The workload runs on Kata. The guest kernel differs from the host kernel.
+1. The claimed sandbox lands in the OpenShell namespace and runs on Kata. The
+   OpenShell workload also runs on Kata, and the guest kernel differs from the
+   host kernel.
 2. A write outside the allowed paths fails, and a write under `/sandbox` works.
 3. Egress to a disallowed host is blocked, and an allowed host succeeds.
 4. The agent can call an allowed endpoint with a brokered credential and cannot

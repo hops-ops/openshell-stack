@@ -9,7 +9,8 @@ import models.io.upbound.dev.meta.v1alpha1 as metav1alpha1
 # E2E Test for OpenShellStack on AWS
 #
 # Creates an EKS cluster with OSS Karpenter, installs Kata from kata-stack
-# v0.0.2 and the Agent Sandbox controller from agent-sandbox-stack v0.0.2,
+# v0.0.2 and the Agent Sandbox controller from the agent-sandbox-stack
+# pull request package with spec.openshell enabled,
 # applies OpenShellStack with runtimeClassName kata-clh, then proves the
 # sandbox isolation, policy, credential, and audit guarantees.
 #
@@ -117,8 +118,8 @@ _items = [
                     apiVersion = "pkg.crossplane.io/v1"
                     kind = "Configuration"
                     metadata.name = "hops-ops-agent-sandbox-stack"
-                    # renovate: datasource=github-releases depName=hops-ops/agent-sandbox-stack
-                    spec.package = "ghcr.io/hops-ops/agent-sandbox-stack:v0.0.2"
+                    # Package published by hops-ops/agent-sandbox-stack#5.
+                    spec.package = "ghcr.io/hops-ops/agent-sandbox-stack:pr-5-3f11907525457c08f84c01a507160884c79b68b2"
                 }
             ]
 
@@ -303,6 +304,8 @@ _items = [
                             "hops.ops.com.ai/e2etest" = "true"
                             "hops.ops.com.ai/test-run" = _now
                         }
+                        namespace = "openshell-gateway"
+                        sandboxNamespace = "openshell"
                         runtimeClassName = "kata-clh"
                         topology = "combined"
                         allowDriverConfig = True
@@ -329,6 +332,30 @@ _items = [
                     spec = {
                         clusterName = _test_name
                         sandboxRouter.enabled = False
+                        openshell = {
+                            enabled = True
+                            sandboxNamespace = "openshell"
+                            runtimeClassName = "kata-clh"
+                        }
+                        sandboxTemplate = {
+                            enabled = True
+                            runtimeClassName = "kata-clh"
+                            nodeSelector = {
+                                "kata.hops.ops.com.ai/enabled" = "true"
+                            }
+                            tolerations = [
+                                {
+                                    key = "kata.hops.ops.com.ai/enabled"
+                                    operator = "Equal"
+                                    value = "true"
+                                    effect = "NoSchedule"
+                                }
+                            ]
+                        }
+                        warmPool = {
+                            enabled = True
+                            replicas = 1
+                        }
                     }
                 }
                 {
@@ -453,6 +480,11 @@ _items = [
                                     apiGroups = ["agents.x-k8s.io"]
                                     resources = ["sandboxes"]
                                     verbs = ["get", "list", "watch"]
+                                }
+                                {
+                                    apiGroups = ["extensions.agents.x-k8s.io"]
+                                    resources = ["sandboxclaims", "sandboxtemplates", "sandboxwarmpools"]
+                                    verbs = ["get", "list", "watch", "create", "delete"]
                                 }
                             ]
                         }

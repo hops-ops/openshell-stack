@@ -137,7 +137,9 @@ jobs:
             kubectl describe nodepool hops-kata || true
             kubectl get pods -n karpenter -l app.kubernetes.io/name=karpenter -o wide || true
             kubectl logs -n karpenter -l app.kubernetes.io/name=karpenter --tail=200 || true
-            kubectl -n openshell get pods,sandbox,networkpolicy -o wide || true
+            kubectl -n openshell-gateway get pods,networkpolicy -o wide || true
+            kubectl -n openshell-gateway describe pod || true
+            kubectl -n openshell get pods,sandbox,sandboxclaim,sandboxtemplate,sandboxwarmpool,networkpolicy -o wide || true
             kubectl -n openshell describe pod || true
             kubectl -n agent-sandbox-system get pods -o wide || true
             kubectl get runtimeclass kata-clh -o yaml || true

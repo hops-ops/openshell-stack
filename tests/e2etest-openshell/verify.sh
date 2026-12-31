@@ -5,6 +5,9 @@
 set -eu
 
 NS="${OPENSHELL_NAMESPACE:-openshell}"
+GW_NS="${OPENSHELL_GATEWAY_NAMESPACE:-openshell-gateway}"
+CLAIM="${CLAIM_NAME:-e2e-openshell-claim}"
+POOL="${WARM_POOL_NAME:-default}"
 SANDBOX="${SANDBOX_NAME:-e2e-openshell}"
 WORKSPACE="${OPENSHELL_WORKSPACE:-default}"
 RUNTIME="${RUNTIME_CLASS:-kata-clh}"
@@ -20,10 +23,11 @@ log() {
 
 dump() {
   echo "=== pods ==="
-  kubectl -n "$NS" get pods,sandbox,networkpolicy -o wide || true
+  kubectl -n "$NS" get pods,sandbox,sandboxclaim,sandboxtemplate,sandboxwarmpool,networkpolicy -o wide || true
   kubectl -n "$NS" describe pod || true
   echo "=== gateway logs ==="
-  kubectl -n "$NS" logs statefulset/openshell --tail=200 || true
+  kubectl -n "$GW_NS" get pods -o wide || true
+  kubectl -n "$GW_NS" logs statefulset/openshell --tail=200 || true
   echo "=== nodes ==="
   kubectl get nodes -o wide || true
   kubectl get nodeclaim -l karpenter.sh/nodepool=hops-kata -o wide || true
@@ -51,7 +55,7 @@ wait_until() {
 }
 
 gateway_ready() {
-  ready=$(kubectl -n "$NS" get statefulset openshell -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  ready=$(kubectl -n "$GW_NS" get statefulset openshell -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
   [ "$ready" = "1" ]
 }
 
@@ -86,6 +90,57 @@ echo "$CNI_AGENT" | grep -qx 'aws-eks-nodeagent' || fail "aws-node daemonset doe
 NP_ARGS=$(kubectl -n kube-system get ds aws-node -o go-template='{{range .spec.template.spec.containers}}{{if eq .name "aws-eks-nodeagent"}}{{range .args}}{{.}}{{"\n"}}{{end}}{{end}}{{end}}' 2>/dev/null || true)
 echo "$NP_ARGS" | grep -qx -- '--enable-network-policy=true' || fail "aws-eks-nodeagent is not running with --enable-network-policy=true"
 
+log "=== claim a sandbox through the AgentSandboxStack openshell switch ==="
+wait_until "OpenShell sandbox namespace" kubectl get namespace "$NS"
+NS_LABEL=$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.hops\.ops\.com\.ai/openshell}')
+[ "$NS_LABEL" = "true" ] || fail "namespace ${NS} is missing hops.ops.com.ai/openshell=true"
+wait_until "SandboxTemplate default" kubectl -n "$NS" get sandboxtemplate default
+TEMPLATE_NS=$(kubectl -n "$NS" get sandboxtemplate default -o jsonpath='{.metadata.namespace}')
+[ "$TEMPLATE_NS" = "$NS" ] || fail "SandboxTemplate is in '${TEMPLATE_NS}', expected ${NS}"
+TEMPLATE_RUNTIME=$(kubectl -n "$NS" get sandboxtemplate default -o jsonpath='{.spec.podTemplate.spec.runtimeClassName}')
+[ "$TEMPLATE_RUNTIME" = "$RUNTIME" ] || fail "SandboxTemplate runtimeClassName is '${TEMPLATE_RUNTIME}', expected ${RUNTIME}"
+
+warm_pool_ready() {
+  ready=$(kubectl -n "$NS" get sandboxwarmpool "$POOL" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  [ "$ready" = "1" ]
+}
+wait_until "warm pool ${POOL}" warm_pool_ready
+
+claim_ready() {
+  status=$(kubectl -n "$NS" get sandboxclaim "$CLAIM" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+  [ "$status" = "True" ]
+}
+kubectl -n "$NS" delete sandboxclaim "$CLAIM" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+cat <<EOF | kubectl apply -f -
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: ${CLAIM}
+  namespace: ${NS}
+spec:
+  warmPoolRef:
+    name: ${POOL}
+  lifecycle:
+    shutdownPolicy: Delete
+EOF
+wait_until "SandboxClaim Ready" claim_ready
+CLAIMED=$(kubectl -n "$NS" get sandboxclaim "$CLAIM" -o jsonpath='{.status.sandbox.name}')
+[ -n "$CLAIMED" ] || fail "claim has empty status.sandbox.name"
+CLAIM_NS=$(kubectl -n "$NS" get sandbox "$CLAIMED" -o jsonpath='{.metadata.namespace}')
+[ "$CLAIM_NS" = "$NS" ] || fail "claimed sandbox is in '${CLAIM_NS}', expected ${NS}"
+kubectl -n "$NS" get pod "$CLAIMED" >/dev/null 2>&1 || fail "claimed sandbox pod ${CLAIMED} not found"
+CLAIM_RUNTIME=$(kubectl -n "$NS" get pod "$CLAIMED" -o jsonpath='{.spec.runtimeClassName}')
+[ "$CLAIM_RUNTIME" = "$RUNTIME" ] || fail "claimed pod runtimeClassName is '${CLAIM_RUNTIME}', expected ${RUNTIME}"
+CLAIM_NODE=$(kubectl -n "$NS" get pod "$CLAIMED" -o jsonpath='{.spec.nodeName}')
+[ -n "$CLAIM_NODE" ] || fail "claimed sandbox pod is not scheduled"
+CLAIM_NODE_LABEL=$(kubectl get node "$CLAIM_NODE" -o jsonpath='{.metadata.labels.kata\.hops\.ops\.com\.ai/enabled}' || true)
+[ "$CLAIM_NODE_LABEL" = "true" ] || fail "claimed sandbox is not running on a Kata node"
+CLAIM_HOST=$(kubectl get node "$CLAIM_NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
+CLAIM_GUEST=$(kubectl -n "$NS" exec "$CLAIMED" -c sandbox -- python -c 'import os; print(os.uname().release)')
+[ -n "$CLAIM_GUEST" ] || fail "could not read claimed sandbox guest kernel"
+[ "$CLAIM_GUEST" != "$CLAIM_HOST" ] || fail "claimed sandbox guest kernel matches the host"
+log "EVIDENCE openshell switch claim=${CLAIM} sandbox=${CLAIMED} namespace=${CLAIM_NS} runtimeClass=${CLAIM_RUNTIME} host=${CLAIM_HOST} guest=${CLAIM_GUEST}"
+
 log "=== install OpenShell CLI ${CLI_VERSION} ==="
 if ! command -v curl >/dev/null 2>&1; then
   fail "verify image does not include curl"
@@ -102,10 +157,10 @@ export XDG_CONFIG_HOME=/tmp/xdg
 
 log "=== register gateway with the generated mTLS bundle ==="
 mkdir -p "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls"
-kubectl -n "$NS" get secret openshell-client-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/ca.crt"
-kubectl -n "$NS" get secret openshell-client-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/tls.crt"
-kubectl -n "$NS" get secret openshell-client-tls -o jsonpath='{.data.tls\.key}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/tls.key"
-kubectl -n "$NS" port-forward svc/openshell 8080:8080 >/tmp/port-forward.log 2>&1 &
+kubectl -n "$GW_NS" get secret openshell-client-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/ca.crt"
+kubectl -n "$GW_NS" get secret openshell-client-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/tls.crt"
+kubectl -n "$GW_NS" get secret openshell-client-tls -o jsonpath='{.data.tls\.key}' | base64 -d > "${XDG_CONFIG_HOME}/openshell/gateways/e2e/mtls/tls.key"
+kubectl -n "$GW_NS" port-forward svc/openshell 8080:8080 >/tmp/port-forward.log 2>&1 &
 PF_PID=$!
 i=0
 while [ "$i" -lt 30 ]; do
@@ -252,6 +307,8 @@ POD=$(sandbox_pod)
 RUNTIME_GOT=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.spec.runtimeClassName}')
 log "pod=${POD} runtimeClassName=${RUNTIME_GOT}"
 [ "$RUNTIME_GOT" = "$RUNTIME" ] || fail "pod runtimeClassName is '${RUNTIME_GOT}', expected ${RUNTIME}"
+POD_NS=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.metadata.namespace}')
+[ "$POD_NS" = "$NS" ] || fail "OpenShell sandbox pod is in '${POD_NS}', expected ${NS}"
 NODE=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.spec.nodeName}')
 [ -n "$NODE" ] || fail "sandbox pod is not scheduled"
 NODE_LABEL=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.kata\.hops\.ops\.com\.ai/enabled}' || true)
@@ -337,7 +394,7 @@ done
 printf '%s\n' "$LOGS"
 printf '%s\n' "$LOGS" | grep -q 'DENIED' || fail "no DENIED audit event was emitted"
 printf '%s\n' "$LOGS" | grep -q "$DENIED_HOST" || fail "denial audit event did not name ${DENIED_HOST}"
-OCSF=$(kubectl -n "$NS" exec statefulset/openshell -- cat /tmp/gateway-ocsf.jsonl 2>/dev/null || true)
+OCSF=$(kubectl -n "$GW_NS" exec statefulset/openshell -- cat /tmp/gateway-ocsf.jsonl 2>/dev/null || true)
 log "gateway ocsf bytes=$(printf '%s' "$OCSF" | wc -c)"
 log "EVIDENCE audit denial event found for ${DENIED_HOST}"
 
@@ -345,5 +402,6 @@ log "EVIDENCE audit denial event found for ${DENIED_HOST}"
 kill "$PF_PID" >/dev/null 2>&1 || true
 kubectl -n default delete pod e2e-echo --ignore-not-found --wait=false >/dev/null 2>&1 || true
 kubectl -n default delete service e2e-echo --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NS" delete sandboxclaim "$CLAIM" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 
-log "PASS: Kata isolation, filesystem policy, egress policy, credential brokering, and denial audit events"
+log "PASS: OpenShell switch placement, Kata isolation, filesystem policy, egress policy, credential brokering, and denial audit events"
